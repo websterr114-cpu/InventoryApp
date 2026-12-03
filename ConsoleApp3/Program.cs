@@ -1,44 +1,19 @@
 ﻿using System;
-using System.Data;
+using System.Collections.Generic;
 using System.IO;
 using Microsoft.Data.SqlClient;
 
-/*
- * RUN THIS ONCE in SQL Server (Visual Studio > View > SQL Server Object Explorer,
- * right-click InventoryDB > New Query). It stops duplicate item codes at the database level.
- *
- *   -- Make existing codes upper case so they match the new behaviour:
- *   UPDATE dbo.Inventory SET ItemCode = UPPER(ItemCode);
- *
- *   ALTER TABLE dbo.Inventory
- *   ADD CONSTRAINT UQ_Inventory_ItemCode UNIQUE (ItemCode);
- *
- * If the UPDATE or ALTER fails, you probably have two rows with the same code already.
- * Fix or delete the duplicates first.
- */
-
-public class InventoryItem
-{
-    public string ItemName { get; set; }
-    public string ItemCode { get; set; }
-    public int Quantity { get; set; }
-}
-
+// Program only deals with the console: menus, prompts and printing.
+// Everything that touches the database is in InventoryRepository.
 class Program
 {
     static readonly string connectionString =
         @"Server=(localdb)\MSSQLLocalDB;Database=InventoryDB;Trusted_Connection=True;";
 
+    static readonly InventoryRepository repository = new InventoryRepository(connectionString);
+
     // One place to change what "low stock" means (used by the report and the dashboard).
     const int LowStockThreshold = 5;
-
-    // SQL Server error numbers for "duplicate value in a unique column/index".
-    const int SqlErrorUniqueConstraint = 2627;
-    const int SqlErrorUniqueIndex = 2601;
-
-    // IMPORTANT: change these sizes to match your table's column definitions.
-    const int ItemNameSize = 100;
-    const int ItemCodeSize = 50;
 
     static void Main()
     {
@@ -134,23 +109,6 @@ class Program
         return text;
     }
 
-    // ---------- Parameter helpers (explicit types instead of AddWithValue) ----------
-
-    static void AddCodeParameter(SqlCommand command, string itemCode)
-    {
-        command.Parameters.Add("@ItemCode", SqlDbType.NVarChar, ItemCodeSize).Value = itemCode;
-    }
-
-    static void AddQuantityParameter(SqlCommand command, int quantity)
-    {
-        command.Parameters.Add("@Quantity", SqlDbType.Int).Value = quantity;
-    }
-
-    static void AddThresholdParameter(SqlCommand command)
-    {
-        command.Parameters.Add("@Threshold", SqlDbType.Int).Value = LowStockThreshold;
-    }
-
     // ---------- Menu actions ----------
 
     static void AddItem()
@@ -167,7 +125,7 @@ class Program
         }
 
         // Friendly early check. The database constraint is the real safety net.
-        if (ItemCodeExists(itemCode))
+        if (repository.ItemCodeExists(itemCode))
         {
             Console.WriteLine("\nItem Code already exists!");
             return;
@@ -182,9 +140,7 @@ class Program
             Quantity = quantity
         };
 
-        bool saved = SaveToDatabase(inventoryItem);
-
-        if (saved)
+        if (repository.Add(inventoryItem))
         {
             Console.WriteLine("\nItem Added Successfully!");
         }
@@ -194,57 +150,22 @@ class Program
         }
     }
 
-    private static bool ItemCodeExists(string itemCode)
-    {
-        using (SqlConnection connection = new SqlConnection(connectionString))
-        {
-            connection.Open();
-
-            string query = "SELECT COUNT(*) FROM dbo.Inventory WHERE ItemCode = @ItemCode";
-
-            using (SqlCommand command = new SqlCommand(query, connection))
-            {
-                AddCodeParameter(command, itemCode);
-
-                int count = Convert.ToInt32(command.ExecuteScalar());
-
-                return count > 0;
-            }
-        }
-    }
-
     static void SearchItem()
     {
         string searchCode = ReadItemCode("Enter Item Code: ");
 
         Console.WriteLine($"Searching for: {searchCode}");
 
-        using (SqlConnection connection = new SqlConnection(connectionString))
+        InventoryItem item = repository.GetByCode(searchCode);
+
+        if (item == null)
         {
-            connection.Open();
-
-            string query = @"SELECT ItemName, ItemCode, Quantity
-                             FROM dbo.Inventory
-                             WHERE ItemCode = @ItemCode";
-
-            using (SqlCommand command = new SqlCommand(query, connection))
-            {
-                AddCodeParameter(command, searchCode);
-
-                using (SqlDataReader reader = command.ExecuteReader())
-                {
-                    if (reader.Read())
-                    {
-                        Console.WriteLine("\nItem Found!");
-                        Console.WriteLine($"Name: {reader["ItemName"]} | Code: {reader["ItemCode"]} | Quantity: {reader["Quantity"]}");
-                    }
-                    else
-                    {
-                        Console.WriteLine("Item not found.");
-                    }
-                }
-            }
+            Console.WriteLine("Item not found.");
+            return;
         }
+
+        Console.WriteLine("\nItem Found!");
+        Console.WriteLine($"Name: {item.ItemName} | Code: {item.ItemCode} | Quantity: {item.Quantity}");
     }
 
     static void UpdateQuantity()
@@ -253,30 +174,13 @@ class Program
 
         int newQuantity = ReadQuantity("Enter New Quantity: ");
 
-        using (SqlConnection connection = new SqlConnection(connectionString))
+        if (repository.UpdateQuantity(itemCode, newQuantity))
         {
-            connection.Open();
-
-            string query = @"UPDATE dbo.Inventory
-                             SET Quantity = @Quantity, LastUpdated = GETDATE()
-                             WHERE ItemCode = @ItemCode";
-
-            using (SqlCommand command = new SqlCommand(query, connection))
-            {
-                AddQuantityParameter(command, newQuantity);
-                AddCodeParameter(command, itemCode);
-
-                int rowsAffected = command.ExecuteNonQuery();
-
-                if (rowsAffected > 0)
-                {
-                    Console.WriteLine("\nQuantity updated successfully!");
-                }
-                else
-                {
-                    Console.WriteLine("\nItem code not found.");
-                }
-            }
+            Console.WriteLine("\nQuantity updated successfully!");
+        }
+        else
+        {
+            Console.WriteLine("\nItem code not found.");
         }
     }
 
@@ -291,98 +195,49 @@ class Program
             return;
         }
 
-        using (SqlConnection connection = new SqlConnection(connectionString))
+        if (repository.Delete(itemCode))
         {
-            connection.Open();
-
-            string query = @"DELETE FROM dbo.Inventory WHERE ItemCode = @ItemCode";
-
-            using (SqlCommand command = new SqlCommand(query, connection))
-            {
-                AddCodeParameter(command, itemCode);
-
-                int rowsAffected = command.ExecuteNonQuery();
-
-                if (rowsAffected > 0)
-                {
-                    Console.WriteLine("\nItem deleted successfully!");
-                }
-                else
-                {
-                    Console.WriteLine("\nItem code not found.");
-                }
-            }
+            Console.WriteLine("\nItem deleted successfully!");
+        }
+        else
+        {
+            Console.WriteLine("\nItem code not found.");
         }
     }
 
     static void LowStockReport()
     {
-        using (SqlConnection connection = new SqlConnection(connectionString))
+        List<InventoryItem> items = repository.GetLowStock(LowStockThreshold);
+
+        Console.WriteLine("\n=== LOW STOCK REPORT ===");
+
+        if (items.Count == 0)
         {
-            connection.Open();
+            Console.WriteLine("No low-stock items found.");
+            return;
+        }
 
-            string query = @"SELECT ItemName, ItemCode, Quantity
-                             FROM dbo.Inventory
-                             WHERE Quantity <= @Threshold
-                             ORDER BY Quantity ASC";
-
-            using (SqlCommand command = new SqlCommand(query, connection))
-            {
-                AddThresholdParameter(command);
-
-                using (SqlDataReader reader = command.ExecuteReader())
-                {
-                    Console.WriteLine("\n=== LOW STOCK REPORT ===");
-
-                    bool foundItems = false;
-
-                    while (reader.Read())
-                    {
-                        foundItems = true;
-                        Console.WriteLine($"Name: {reader["ItemName"]} | Code: {reader["ItemCode"]} | Quantity: {reader["Quantity"]}");
-                    }
-
-                    if (!foundItems)
-                    {
-                        Console.WriteLine("No low-stock items found.");
-                    }
-                }
-            }
+        foreach (InventoryItem item in items)
+        {
+            Console.WriteLine($"Name: {item.ItemName} | Code: {item.ItemCode} | Quantity: {item.Quantity}");
         }
     }
 
-    // Returns true if the item was saved, false if the code already exists.
-    // Any other database problem is thrown so Main can report it.
-    static bool SaveToDatabase(InventoryItem item)
+    static void DisplayInventory()
     {
-        try
+        List<InventoryItem> items = repository.GetAll();
+
+        Console.WriteLine("\n=== INVENTORY LIST ===");
+
+        if (items.Count == 0)
         {
-            using (SqlConnection connection = new SqlConnection(connectionString))
-            {
-                connection.Open();
-
-                string query = @"INSERT INTO dbo.Inventory
-                                 (ItemName, ItemCode, Quantity, CreatedDate, LastUpdated)
-                                 VALUES
-                                 (@ItemName, @ItemCode, @Quantity, GETDATE(), GETDATE())";
-
-                using (SqlCommand command = new SqlCommand(query, connection))
-                {
-                    command.Parameters.Add("@ItemName", SqlDbType.NVarChar, ItemNameSize).Value = item.ItemName;
-                    AddCodeParameter(command, item.ItemCode);
-                    AddQuantityParameter(command, item.Quantity);
-
-                    command.ExecuteNonQuery();
-                }
-            }
-
-            return true;
+            Console.WriteLine("No inventory items found.");
+            return;
         }
-        catch (SqlException ex) when (ex.Number == SqlErrorUniqueConstraint || ex.Number == SqlErrorUniqueIndex)
+
+        foreach (InventoryItem item in items)
         {
-            // Someone else added the same code between our check and the insert,
-            // or the check was skipped. The unique constraint caught it.
-            return false;
+            Console.WriteLine($"Name: {item.ItemName} | Code: {item.ItemCode} | Quantity: {item.Quantity} | Created: {item.CreatedDate} | Updated: {item.LastUpdated}");
         }
     }
 
@@ -390,28 +245,20 @@ class Program
     {
         string filePath = "InventoryExport.csv";
 
-        using (SqlConnection connection = new SqlConnection(connectionString))
+        List<InventoryItem> items = repository.GetAll();
+
+        using (StreamWriter writer = new StreamWriter(filePath))
         {
-            connection.Open();
+            writer.WriteLine("ItemName,ItemCode,Quantity,CreatedDate,LastUpdated");
 
-            string query = @"SELECT ItemName, ItemCode, Quantity, CreatedDate, LastUpdated
-                             FROM dbo.Inventory";
-
-            using (SqlCommand command = new SqlCommand(query, connection))
-            using (SqlDataReader reader = command.ExecuteReader())
-            using (StreamWriter writer = new StreamWriter(filePath))
+            foreach (InventoryItem item in items)
             {
-                writer.WriteLine("ItemName,ItemCode,Quantity,CreatedDate,LastUpdated");
-
-                while (reader.Read())
-                {
-                    writer.WriteLine(string.Join(",",
-                        CsvEscape(reader["ItemName"]),
-                        CsvEscape(reader["ItemCode"]),
-                        CsvEscape(reader["Quantity"]),
-                        CsvEscape(reader["CreatedDate"]),
-                        CsvEscape(reader["LastUpdated"])));
-                }
+                writer.WriteLine(string.Join(",",
+                    CsvEscape(item.ItemName),
+                    CsvEscape(item.ItemCode),
+                    CsvEscape(item.Quantity),
+                    CsvEscape(item.CreatedDate),
+                    CsvEscape(item.LastUpdated)));
             }
         }
 
@@ -420,77 +267,12 @@ class Program
 
     static void InventoryDashboard()
     {
-        using (SqlConnection connection = new SqlConnection(connectionString))
-        {
-            connection.Open();
+        InventoryStats stats = repository.GetStats(LowStockThreshold);
 
-            string totalItemsQuery = "SELECT COUNT(*) FROM dbo.Inventory";
-            string totalQuantityQuery = "SELECT ISNULL(SUM(Quantity), 0) FROM dbo.Inventory";
-            string lowStockQuery = "SELECT COUNT(*) FROM dbo.Inventory WHERE Quantity <= @Threshold";
-            string averageQuantityQuery = "SELECT ISNULL(AVG(CAST(Quantity AS FLOAT)), 0) FROM dbo.Inventory";
-
-            int totalItems;
-            int totalQuantity;
-            int lowStockItems;
-            double averageQuantity;
-
-            using (SqlCommand command = new SqlCommand(totalItemsQuery, connection))
-            {
-                totalItems = Convert.ToInt32(command.ExecuteScalar());
-            }
-
-            using (SqlCommand command = new SqlCommand(totalQuantityQuery, connection))
-            {
-                totalQuantity = Convert.ToInt32(command.ExecuteScalar());
-            }
-
-            using (SqlCommand command = new SqlCommand(lowStockQuery, connection))
-            {
-                AddThresholdParameter(command);
-                lowStockItems = Convert.ToInt32(command.ExecuteScalar());
-            }
-
-            using (SqlCommand command = new SqlCommand(averageQuantityQuery, connection))
-            {
-                averageQuantity = Convert.ToDouble(command.ExecuteScalar());
-            }
-
-            Console.WriteLine("\n=== INVENTORY DASHBOARD ===");
-            Console.WriteLine($"Total Inventory Records : {totalItems}");
-            Console.WriteLine($"Total Stock Quantity    : {totalQuantity}");
-            Console.WriteLine($"Low Stock Items         : {lowStockItems}");
-            Console.WriteLine($"Average Quantity        : {averageQuantity:F2}");
-        }
-    }
-
-    static void DisplayInventory()
-    {
-        using (SqlConnection connection = new SqlConnection(connectionString))
-        {
-            connection.Open();
-
-            string query = @"SELECT ItemName, ItemCode, Quantity, CreatedDate, LastUpdated
-                             FROM dbo.Inventory
-                             ORDER BY ItemName";
-
-            using (SqlCommand command = new SqlCommand(query, connection))
-            using (SqlDataReader reader = command.ExecuteReader())
-            {
-                Console.WriteLine("\n=== INVENTORY LIST ===");
-
-                bool recordsFound = false;
-
-                while (reader.Read())
-                {
-                    recordsFound = true;
-                    Console.WriteLine($"Name: {reader["ItemName"]} | Code: {reader["ItemCode"]} | Quantity: {reader["Quantity"]} | Created: {reader["CreatedDate"]} | Updated: {reader["LastUpdated"]}");
-                }
-
-                if (!recordsFound)
-                {
-                    Console.WriteLine("No inventory items found.");
-                }
-            }
-        }
+        Console.WriteLine("\n=== INVENTORY DASHBOARD ===");
+        Console.WriteLine($"Total Inventory Records : {stats.TotalRecords}");
+        Console.WriteLine($"Total Stock Quantity    : {stats.TotalQuantity}");
+        Console.WriteLine($"Low Stock Items         : {stats.LowStockItems}");
+        Console.WriteLine($"Average Quantity        : {stats.AverageQuantity:F2}");
     }
 }
